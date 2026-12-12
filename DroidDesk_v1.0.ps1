@@ -1,4 +1,4 @@
-# DroidDesk v1.0 — polished Android desktop workspace
+# DroidDesk v1.1 — Wireless-first Android desktop workspace
 # Windows 10 + scrcpy + adb.exe. PowerShell WinForms, no heavy framework.
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -9,6 +9,8 @@ $script:ScrcpyPath = ""
 $script:AdbPath = ""
 $script:AdbSerial = ""
 $script:ConnectionMode = "USB"
+$script:AppDisplayMode = "Virtual"
+$script:ScreenOffOnLaunch = $false
 $script:Packages = @()
 $script:LastAdbExitCode = 0
 $script:Favorites = @()
@@ -72,7 +74,7 @@ $C = @{
  Red=[Drawing.Color]::FromArgb(185,62,81)
 }
 $f=New-Object Windows.Forms.Form
-$f.Text="DroidDesk v1.0 • USB + Wi-Fi"; $f.StartPosition="CenterScreen"; $f.ClientSize=New-Object Drawing.Size(1240,780)
+$f.Text="DroidDesk v1.1 • USB + Wi-Fi"; $f.StartPosition="CenterScreen"; $f.ClientSize=New-Object Drawing.Size(1240,780)
 $f.MinimumSize=New-Object Drawing.Size(960,650); $f.BackColor=$C.Bg; $f.ForeColor=$C.Text
 $f.Font=New-Object Drawing.Font("Segoe UI",9)
 
@@ -358,16 +360,27 @@ function Friendly($pkg) {
 }
 function Launch-App($pkg) {
  if(!$script:ScrcpyPath -or !(Test-Path $script:ScrcpyPath)){[Windows.Forms.MessageBox]::Show("Select scrcpy.exe in Setup first.","DroidDesk");return}
+ if(!$script:AdbSerial -or !(Verify-AdbDevice $script:AdbSerial)){
+  Set-Status "Phone connection is not ready. Reconnect USB or Wireless Debugging first." $C.Red
+  return
+ }
  try {
-  $launchArgs=@("--new-display=1024x576","--start-app=$pkg","--max-fps=30","--video-bit-rate=4M")
-  if($script:AdbSerial){$launchArgs += "--serial=$script:AdbSerial"}
+  # Virtual display keeps the selected app separate from whatever is open on the phone.
+  # Main display mode is the compatibility fallback for apps that reject virtual displays.
+  $launchArgs=@("--start-app=$pkg","--max-fps=30","--video-bit-rate=4M")
+  if($script:AppDisplayMode -eq "Virtual"){$launchArgs += "--new-display=1024x576"}
+  if($script:ScreenOffOnLaunch){$launchArgs += "--turn-screen-off"}
+  if($script:ConnectionMode -eq "USB"){$launchArgs += "--stay-awake"}
+  $launchArgs += "--serial=$($script:AdbSerial)"
   $proc=Start-Process -FilePath $script:ScrcpyPath -WorkingDirectory (Split-Path $script:ScrcpyPath -Parent) -ArgumentList $launchArgs -PassThru
   $script:AppWindows[$pkg]=$proc
   $script:RecentApps=@($pkg)+@($script:RecentApps | Where-Object {$_ -ne $pkg})
   $script:RecentApps=@($script:RecentApps | Select-Object -First 12)
   Save-UserData
-  Set-Status ("Opening "+(Friendly $pkg)+" in its own desktop window.") ([Drawing.Color]::FromArgb(136,224,191))
- } catch {Set-Status "Could not launch app. Check scrcpy version and phone authorization." $C.Red}
+  $mode=if($script:AppDisplayMode -eq "Virtual"){"independent app window"}else{"phone display compatibility mode"}
+  $screen=if($script:ScreenOffOnLaunch){" • phone screen-off requested"}else{""}
+  Set-Status ("Opening "+(Friendly $pkg)+" • $mode$screen") ([Drawing.Color]::FromArgb(136,224,191))
+ } catch {Set-Status "Could not launch app. Try Compatibility (main display) mode and check scrcpy version." $C.Red}
 }
 function Toggle-Favorite($pkg) {
  if($script:Favorites -contains $pkg){$script:Favorites=@($script:Favorites | Where-Object {$_ -ne $pkg})}
@@ -505,6 +518,8 @@ if ($script:AdbSerial -match '_adb-tls-connect\._tcp$' -or
     $script:ConnectionMode = "Wi-Fi"
 } else {
     $script:ConnectionMode = "USB"
+$script:AppDisplayMode = "Virtual"
+$script:ScreenOffOnLaunch = $false
 }
 
   if(!(Verify-AdbDevice $script:AdbSerial)){
@@ -533,6 +548,8 @@ if ($candidate -match '_adb-tls-connect\._tcp$' -or
     $script:ConnectionMode = "Wi-Fi"
 } else {
     $script:ConnectionMode = "USB"
+$script:AppDisplayMode = "Virtual"
+$script:ScreenOffOnLaunch = $false
 }
   $state=Adb @("get-state")
  }
@@ -582,12 +599,18 @@ function Launch-ScreenCopy {
   [Windows.Forms.MessageBox]::Show("Select scrcpy.exe in Setup first.","DroidDesk") | Out-Null
   return
  }
+ if(!$script:AdbSerial -or !(Verify-AdbDevice $script:AdbSerial)){
+  Set-Status "Phone connection is not ready. Reconnect USB or Wireless Debugging first." $C.Red
+  return
+ }
  try {
-  $a=@("--max-fps=30","--video-bit-rate=4M")
-  if($script:AdbSerial){$a += "--serial=$script:AdbSerial"}
+  $a=@("--max-fps=30","--video-bit-rate=4M","--serial=$($script:AdbSerial)")
+  if($script:ScreenOffOnLaunch){$a += "--turn-screen-off"}
+  if($script:ConnectionMode -eq "USB"){$a += "--stay-awake"}
   Start-Process -FilePath $script:ScrcpyPath -WorkingDirectory (Split-Path $script:ScrcpyPath -Parent) -ArgumentList $a | Out-Null
-  Set-Status "Screen Copy running • full phone mirroring and control." ([Drawing.Color]::FromArgb(136,224,191))
- } catch {Set-Status "Could not start scrcpy. Check the selected scrcpy folder." $C.Red}
+  $msg=if($script:ScreenOffOnLaunch){"Screen Copy running • phone display turned off; PC control remains active."}else{"Screen Copy running • full phone mirroring and control."}
+  Set-Status $msg ([Drawing.Color]::FromArgb(136,224,191))
+ } catch {Set-Status "Could not start scrcpy. Check the selected scrcpy folder and version." $C.Red}
 }
 function Connect-USB {
  if(!$script:AdbPath -or !(Test-Path $script:AdbPath)){Set-Status "Click Setup and select scrcpy.exe first." $C.Red;return}
@@ -751,17 +774,35 @@ $sidecard=New-Object Windows.Forms.Panel;$sidecard.Location=New-Object Drawing.P
 $sidecard.Controls.Add((Label "✦  Q U I C K   C O N T R O L S" 18 17 300 20 8 $true $C.Muted))
 $sidecard.Controls.Add((Label "Manage your phone from your PC" 18 43 370 26 13 $true $C.Text))
 $ctrlBtn=Button "Open Control Center  →" 18 80 380 42 $C.Blue 9;$ctrlBtn.Anchor="Top,Left,Right";$ctrlBtn.Add_Click({Control-Center});$sidecard.Controls.Add($ctrlBtn)
-$sidecard.Controls.Add((Label "PINNED APPS" 18 145 300 20 8 $true $C.Muted))
+$screenOffCheck=New-Object Windows.Forms.CheckBox
+$screenOffCheck.Text="Turn phone screen off while controlling from PC"
+$screenOffCheck.Location=New-Object Drawing.Point(18,128);$screenOffCheck.Size=New-Object Drawing.Size(380,22)
+$screenOffCheck.Checked=$false;$screenOffCheck.ForeColor=$C.Text;$screenOffCheck.BackColor=$C.Panel
+$screenOffCheck.Add_CheckedChanged({$script:ScreenOffOnLaunch=$screenOffCheck.Checked})
+$sidecard.Controls.Add($screenOffCheck)
+$modeLabel=Label "APP DISPLAY MODE" 18 153 160 18 8 $true $C.Muted
+$sidecard.Controls.Add($modeLabel)
+$displayModeBox=New-Object Windows.Forms.ComboBox
+$displayModeBox.Location=New-Object Drawing.Point(18,173);$displayModeBox.Size=New-Object Drawing.Size(380,27)
+$displayModeBox.DropDownStyle="DropDownList";$displayModeBox.BackColor=$C.Panel2;$displayModeBox.ForeColor=$C.Text
+[void]$displayModeBox.Items.Add("Independent app windows (virtual display)")
+[void]$displayModeBox.Items.Add("Compatibility mode (phone display)")
+$displayModeBox.SelectedIndex=0
+$displayModeBox.Add_SelectedIndexChanged({
+ if($displayModeBox.SelectedIndex -eq 1){$script:AppDisplayMode="Main"}else{$script:AppDisplayMode="Virtual"}
+})
+$sidecard.Controls.Add($displayModeBox)
+$sidecard.Controls.Add((Label "PINNED APPS" 18 205 300 18 8 $true $C.Muted))
 $quickApps=@(
- @{T="WhatsApp";P="com.whatsapp";Y=177;Co=$C.Green},
- @{T="Messenger";P="com.facebook.orca";Y=226;Co=$C.Blue},
- @{T="Chrome";P="com.android.chrome";Y=275;Co=$C.Panel2},
- @{T="YouTube";P="com.google.android.youtube";Y=324;Co=$C.Red}
+ @{T="WhatsApp";P="com.whatsapp";Y=225;Co=$C.Green},
+ @{T="Messenger";P="com.facebook.orca";Y=269;Co=$C.Blue},
+ @{T="Chrome";P="com.android.chrome";Y=313;Co=$C.Panel2},
+ @{T="YouTube";P="com.google.android.youtube";Y=357;Co=$C.Red}
 )
-foreach($it in $quickApps){$bb=Button ("  "+$it.T+"     Open ↗") 18 $it.Y 380 40 $it.Co 9;$bb.Anchor="Top,Left,Right";$pk=$it.P;$bb.Add_Click({Launch-App $pk}.GetNewClosure());$sidecard.Controls.Add($bb)}
-$windowBtn=Button "Manage open windows  ›" 18 354 380 36 $C.Panel2 9;$windowBtn.Anchor="Top,Left,Right";$windowBtn.Add_Click({Show-WindowManager});$sidecard.Controls.Add($windowBtn)
-$screenBtn=Button "Screen Copy  •  Full Mirroring" 18 397 380 34 $C.Purple 9;$screenBtn.Anchor="Top,Left,Right";$screenBtn.Add_Click({Launch-ScreenCopy});$sidecard.Controls.Add($screenBtn)
-$sidecard.Controls.Add((Label "✦  LIGHTWEIGHT MODE   ·   30 FPS   ·   4 Mbps" 18 435 380 18 8 $true $C.Muted))
+foreach($it in $quickApps){$bb=Button ("  "+$it.T+"     Open ↗") 18 $it.Y 380 36 $it.Co 9;$bb.Anchor="Top,Left,Right";$pk=$it.P;$bb.Add_Click({Launch-App $pk}.GetNewClosure());$sidecard.Controls.Add($bb)}
+$windowBtn=Button "Manage open windows  ›" 18 399 380 32 $C.Panel2 9;$windowBtn.Anchor="Top,Left,Right";$windowBtn.Add_Click({Show-WindowManager});$sidecard.Controls.Add($windowBtn)
+$screenBtn=Button "Screen Copy  •  Full Mirroring" 18 438 380 30 $C.Purple 9;$screenBtn.Anchor="Top,Left,Right";$screenBtn.Add_Click({Launch-ScreenCopy});$sidecard.Controls.Add($screenBtn)
+$sidecard.Controls.Add((Label "30 FPS  ·  4 Mbps  ·  Lightweight mode" 18 472 380 15 8 $true $C.Muted))
 
 # Bottom in-app taskbar
 $task=New-Object Windows.Forms.Panel;$task.Location=New-Object Drawing.Point(0,726);$task.Size=New-Object Drawing.Size(1240,54);$task.Anchor="Bottom,Left,Right";$task.BackColor=$C.Panel;$f.Controls.Add($task)
@@ -832,6 +873,8 @@ function Update-DroidDeskLayout {
   $ctrlBtn.Width=$innerW
   $windowBtn.Width=$innerW
   $screenBtn.Width=$innerW
+  $screenOffCheck.Width=$innerW
+  $displayModeBox.Width=$innerW
   foreach($control in $sidecard.Controls){
    if($control -is [Windows.Forms.Button] -and $control -notin @($ctrlBtn,$windowBtn,$screenBtn)){
     $control.Width=$innerW
